@@ -10,8 +10,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -42,7 +42,11 @@ public class BluetoothDeviceActivity extends AppCompatActivity {
     /** 回传 MAC 的 key，与原厂 DEVICE_ADDRESS 一致。 */
     public static final String EXTRA_DEVICE_ADDRESS = "device_address";
 
+    private static final String TAG = "BtDeviceActivity";
     private static final int REQ_PERMISSION = 21;
+
+    /** 本轮扫描到的新设备数量（不含已配对） */
+    private int foundCount;
 
     private final List<DeviceItem> items = new ArrayList<>();
     private DeviceAdapter adapter;
@@ -86,6 +90,10 @@ public class BluetoothDeviceActivity extends AppCompatActivity {
                 startScan();
             }
         });
+
+        // 先注册广播，再开始扫描：ACTION_FOUND 是系统蓝牙进程发出的，
+        // 必须用 RECEIVER_EXPORTED，否则 Android 13+ 收不到。
+        registerReceiverCompat();
 
         if (!hasPermissions()) {
             requestPermissions(new String[]{
@@ -156,7 +164,13 @@ public class BluetoothDeviceActivity extends AppCompatActivity {
                 }
             }
             adapter.notifyDataSetChanged();
-            bluetoothAdapter.startDiscovery();
+            foundCount = 0;
+            boolean started = bluetoothAdapter.startDiscovery();
+            Log.d(TAG, "startDiscovery -> " + started);
+            if (!started) {
+                tvStatus.setText("启动扫描失败：可能其他应用正在扫描蓝牙，稍后再试");
+                return;
+            }
             tvStatus.setText("正在扫描附近设备…");
         } catch (SecurityException e) {
             tvStatus.setText("缺少蓝牙权限");
@@ -208,8 +222,15 @@ public class BluetoothDeviceActivity extends AppCompatActivity {
                     return;
                 }
                 addFound(device);
+            } else if (BluetoothAdapter.ACTION_DISCOVERY_STARTED.equals(action)) {
+                tvStatus.setText("正在扫描附近设备…（已发现 0 台）");
             } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
-                tvStatus.setText("扫描结束，共 " + items.size() + " 台设备（点击设备连接）");
+                if (foundCount == 0) {
+                    tvStatus.setText("没扫到新设备：确认实验箱已开机并在“可被发现”状态，"
+                            + "或直接在已配对列表里点它");
+                } else {
+                    tvStatus.setText("扫描结束，共发现 " + foundCount + " 台（点击设备连接）");
+                }
             } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
                 BluetoothDevice device = getDevice(intent);
                 if (device == null) {
@@ -248,8 +269,12 @@ public class BluetoothDeviceActivity extends AppCompatActivity {
                 return;
             }
         }
-        items.add(new DeviceItem(safeName(device), address, false));
+        String name = safeName(device);
+        Log.d(TAG, "found: " + name + " " + address);
+        items.add(new DeviceItem(name, address, false));
+        foundCount++;
         adapter.notifyDataSetChanged();
+        tvStatus.setText("正在扫描附近设备…（已发现 " + foundCount + " 台）");
     }
 
     @SuppressLint("MissingPermission")
@@ -265,16 +290,17 @@ public class BluetoothDeviceActivity extends AppCompatActivity {
     }
 
     private void registerReceiverCompat() {
+        if (receiverRegistered || bluetoothAdapter == null) {
+            return;
+        }
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothDevice.ACTION_FOUND);
-        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
         filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(receiver, filter);
-        }
+        // 蓝牙广播来自系统蓝牙进程，必须 EXPORTED，NOT_EXPORTED 在 Android 13+ 会收不到
+        ContextCompat.registerReceiver(this, receiver, filter,
+                ContextCompat.RECEIVER_EXPORTED);
         receiverRegistered = true;
     }
 
