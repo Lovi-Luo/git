@@ -173,6 +173,11 @@ public class MainActivity extends AppCompatActivity implements BluetoothService.
     }
 
     @Override
+    public void onLive(double temperature, int sbp, int dbp, int pulse) {
+        // 多床页不展示实时过程值，单床页负责刷新
+    }
+
+    @Override
     public void onStateChange(int state, String message) {
         // 多床页只需要在异常时提示
         if (state == BluetoothService.STATE_ERROR) {

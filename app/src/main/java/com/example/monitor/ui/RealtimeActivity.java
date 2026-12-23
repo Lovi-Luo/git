@@ -1,7 +1,9 @@
 package com.example.monitor.ui;
 
+import android.Manifest;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.InputType;
@@ -9,9 +11,12 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 
 import com.example.monitor.R;
 import com.example.monitor.comm.BluetoothService;
@@ -33,6 +38,9 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
 
     public static final String EXTRA_PATIENT_ID = "patient_id";
     public static final String EXTRA_BED_NO = "bed_no";
+
+    private static final int REQ_BT_PERMISSION = 31;
+    private static final int REQ_PICK_DEVICE = 32;
 
     private long patientId;
     private String bedNo = "";
@@ -92,7 +100,19 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         btnRetest.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                bluetooth.simulateMeasure();   // 接真实设备后换成 sendCommand(启动测量)
+                if (bluetooth.isConnected()) {
+                    // 协议里没有公开的“启动测量”指令，先让用户在实验箱上按键
+                    Toast.makeText(RealtimeActivity.this,
+                            "已连接设备，请在实验箱上按启动测量", Toast.LENGTH_SHORT).show();
+                } else {
+                    bluetooth.simulateMeasure();
+                }
+            }
+        });
+        findViewById(R.id.btnBluetooth).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openDevicePicker();
             }
         });
         findViewById(R.id.btnNote).setOnClickListener(new View.OnClickListener() {
@@ -113,7 +133,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
 
         bluetooth = new BluetoothService();
         bluetooth.setListener(this);
-        bluetooth.simulateMeasure();   // 进入页面先给一条演示数据，真实设备接入后删除
+        tvDevice.setText("设备：未连接（点上面按钮连接实验箱）");
     }
 
     @Override
@@ -202,6 +222,50 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
                 .show();
     }
 
+    // ==================== 蓝牙连接 ====================
+
+    private void openDevicePicker() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_CONNECT}, REQ_BT_PERMISSION);
+            return;
+        }
+        startActivityForResult(
+                new Intent(this, BluetoothDeviceActivity.class), REQ_PICK_DEVICE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_BT_PERMISSION) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                == PackageManager.PERMISSION_GRANTED) {
+            startActivityForResult(
+                    new Intent(this, BluetoothDeviceActivity.class), REQ_PICK_DEVICE);
+        } else {
+            Toast.makeText(this, "需要蓝牙权限才能连接实验箱", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_DEVICE || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        String address = data.getStringExtra(BluetoothDeviceActivity.EXTRA_DEVICE_ADDRESS);
+        if (address != null) {
+            bluetooth.connect(address);
+        }
+    }
+
     // ==================== 蓝牙回调 ====================
 
     @Override
@@ -210,12 +274,27 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         refresh();
     }
 
+    /** 实时过程值：体温帧、血压结果 1 帧，只刷新显示、不落库。 */
+    @Override
+    public void onLive(double temperature, int sbp, int dbp, int pulse) {
+        if (temperature > 0) {
+            tvTemp.setText(String.format("%.1f", temperature));
+        }
+        if (sbp > 0 && dbp > 0) {
+            tvBp.setText(sbp + "/" + dbp);
+        }
+        if (pulse > 0) {
+            tvPulse.setText(String.valueOf(pulse));
+        }
+        tvTime.setText("实时数据刷新中：本次测量尚未结束");
+    }
+
     @Override
     public void onStateChange(int state, String message) {
         String text;
         switch (state) {
             case BluetoothService.STATE_CONNECTED:
-                text = "设备：已连接";
+                text = "设备：已连接 " + bluetooth.getDeviceName();
                 break;
             case BluetoothService.STATE_DEMO:
                 text = "设备：演示数据模式（未连接真实实验箱）";

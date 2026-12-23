@@ -8,17 +8,26 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.example.monitor.comm.proto.PackUnpack;
+import com.example.monitor.comm.proto.ProParaBoardData;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.util.Random;
 import java.util.UUID;
 
 /**
- * 蓝牙通信服务：连接实验箱、接收数据、向上层回调标准数据。
+ * 蓝牙通信服务：按实验箱原厂协议（10 字节定长帧）接收体温与无创血压。
  *
- * <p>连接状态：{@link #STATE_DISCONNECTED} → {@link #STATE_CONNECTING} →
- * {@link #STATE_CONNECTED}，异常时为 {@link #STATE_ERROR}。
- * 回调统一切回主线程，UI 可直接刷新。
+ * <p>数据链路：SPP 字节流 → {@link PackUnpack#unpackData(int)} 逐字节解帧 →
+ * {@link ProParaBoardData#proAllPara(int[])} 拆字段 → 回调上层。
+ *
+ * <p>两种回调：
+ * <ul>
+ *   <li>{@link Listener#onLive} 实时过程值（体温帧、血压结果 1 帧），只刷新界面、不落库；</li>
+ *   <li>{@link Listener#onData} 一次完整测量（收到血压结果 2 帧），由上层落库 + 报警。</li>
+ * </ul>
  */
 public class BluetoothService {
 
@@ -32,20 +41,30 @@ public class BluetoothService {
     public static final int STATE_DEMO = 4;
 
     public interface Listener {
+        /** 一次完整测量（血压结果 2 帧到达时触发）。 */
         void onData(DeviceData data);
 
+        /** 连接状态变化。 */
         void onStateChange(int state, String message);
+
+        /**
+         * 实时过程值，只用于界面刷新。未更新的字段传 0。
+         */
+        void onLive(double temperature, int sbp, int dbp, int pulse);
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final FrameParser parser = new GenericFrameParser();
+    private final PackUnpack unpacker = new PackUnpack();
+    private final ProParaBoardData boardData = new ProParaBoardData();
     private final Random random = new Random();
 
-    private Listener listener;
-    private BluetoothSocket socket;
+    private volatile Listener listener;
+    private volatile BluetoothSocket socket;
+    private Thread connectThread;
     private Thread readThread;
     private volatile boolean running;
-    private int state = STATE_DISCONNECTED;
+    private volatile int state = STATE_DISCONNECTED;
+    private String deviceName = "";
 
     public void setListener(Listener listener) {
         this.listener = listener;
@@ -55,42 +74,89 @@ public class BluetoothService {
         return state;
     }
 
+    public String getDeviceName() {
+        return deviceName;
+    }
+
     public boolean isConnected() {
-        return state == STATE_CONNECTED || state == STATE_DEMO;
+        return state == STATE_CONNECTED;
     }
 
     /** 连接指定 MAC 地址的设备。需已获得 BLUETOOTH_CONNECT 权限。 */
-    @SuppressLint("MissingPermission")
-    public void connect(String address) {
+    public void connect(final String address) {
         disconnect();
         changeState(STATE_CONNECTING, "正在连接 " + address);
-        try {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null) {
-                changeState(STATE_ERROR, "本机不支持蓝牙");
-                return;
+
+        connectThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                doConnect(address);
             }
-            BluetoothDevice device = adapter.getRemoteDevice(address);
-            socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
+        }, "bt-connect");
+        connectThread.start();
+    }
+
+    @SuppressLint("MissingPermission")
+    private void doConnect(String address) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            changeState(STATE_ERROR, "本机不支持蓝牙");
+            return;
+        }
+
+        BluetoothDevice device;
+        String name = address;
+        try {
             adapter.cancelDiscovery();
-            socket.connect();
-            running = true;
-            changeState(STATE_CONNECTED, "已连接");
-            startReadLoop();
+            device = adapter.getRemoteDevice(address);
+            String n = device.getName();
+            if (n != null && !n.isEmpty()) {
+                name = n;
+            }
+        } catch (IllegalArgumentException e) {
+            changeState(STATE_ERROR, "MAC 地址无效：" + address);
+            return;
         } catch (SecurityException e) {
             changeState(STATE_ERROR, "缺少蓝牙权限");
-        } catch (IOException e) {
-            Log.w(TAG, "connect failed", e);
-            changeState(STATE_ERROR, "连接失败：" + e.getMessage());
-            closeQuietly();
+            return;
         }
+
+        // 第一条通道：标准 SPP UUID
+        try {
+            BluetoothSocket s = device.createRfcommSocketToServiceRecord(SPP_UUID);
+            s.connect();
+            socket = s;
+        } catch (IOException e) {
+            Log.w(TAG, "SPP connect failed, retry channel 1", e);
+            closeQuietly();
+            // 回退：部分模块只监听 channel 1
+            try {
+                Method m = device.getClass().getMethod("createRfcommSocket", int.class);
+                BluetoothSocket s = (BluetoothSocket) m.invoke(device, 1);
+                s.connect();
+                socket = s;
+            } catch (Exception e2) {
+                Log.w(TAG, "fallback connect failed", e2);
+                closeQuietly();
+                changeState(STATE_ERROR, "连接失败，请确认设备已上电并在配对列表里");
+                return;
+            }
+        } catch (SecurityException e) {
+            changeState(STATE_ERROR, "缺少蓝牙权限");
+            return;
+        }
+
+        deviceName = name;
+        running = true;
+        changeState(STATE_CONNECTED, "已连接 " + name);
+        startReadLoop();
     }
 
     private void startReadLoop() {
         readThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                byte[] buffer = new byte[256];
+                byte[] buffer = new byte[512];
                 try {
                     InputStream in = socket.getInputStream();
                     while (running) {
@@ -98,13 +164,18 @@ public class BluetoothService {
                         if (n <= 0) {
                             continue;
                         }
-                        DeviceData data = parser.parse(buffer, n);
-                        if (data != null) {
-                            deliver(data);
+                        for (int i = 0; i < n; i++) {
+                            int b = buffer[i] & 0xFF;
+                            if (unpacker.unpackData(b)) {
+                                int[] frame = unpacker.getUnpackResult();
+                                boardData.proAllPara(frame);
+                                handleFrame(frame);
+                            }
                         }
                     }
                 } catch (IOException e) {
                     if (running) {
+                        closeQuietly();
                         changeState(STATE_ERROR, "连接中断");
                     }
                 }
@@ -113,28 +184,60 @@ public class BluetoothService {
         readThread.start();
     }
 
-    /** 下发控制指令（启动测量 / 停止 / 参数设置），按真实协议补充指令字节。 */
+    /** 按模块 ID + 二级 ID 决定这次回调是过程值还是完整测量。 */
+    private void handleFrame(int[] frame) {
+        switch (frame[0]) {
+            case PackUnpack.MODULE_TEMP:
+                if (frame[1] == PackUnpack.DAT_TEMP_DATA) {
+                    postLive(boardData.getTemp1(), 0, 0, 0);
+                }
+                break;
+            case PackUnpack.MODULE_NIBP:
+                if (frame[1] == PackUnpack.DAT_NIBP_RSLT1) {
+                    // 收缩压 / 舒张压 / 平均压出来了，先刷界面
+                    postLive(0, boardData.getNIBPSysPres(), boardData.getNIBPDiaPres(), 0);
+                } else if (frame[1] == PackUnpack.DAT_NIBP_RSLT2) {
+                    // 脉率 + 测量结束，凑成一次完整测量
+                    int sys = boardData.getNIBPSysPres();
+                    int dia = boardData.getNIBPDiaPres();
+                    if (sys > 0 && dia > 0) {
+                        double temp = boardData.getTemp1();
+                        if (temp < 30 || temp > 45) {
+                            temp = 0;          // 体温未接或未测，不写脏数据
+                        }
+                        DeviceData d = new DeviceData(temp, sys, dia,
+                                boardData.getNIBPPulseRate());
+                        d.ts = System.currentTimeMillis();
+                        deliver(d);
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** 下发控制指令（启动测量 / 停止 / 参数设置），指令字节按实验箱协议补充。 */
     public void sendCommand(byte[] command) {
-        if (socket == null || !socket.isConnected()) {
+        BluetoothSocket s = socket;
+        if (s == null || !s.isConnected()) {
             return;
         }
         try {
-            socket.getOutputStream().write(command);
-            socket.getOutputStream().flush();
+            s.getOutputStream().write(command);
+            s.getOutputStream().flush();
         } catch (IOException e) {
             Log.w(TAG, "send failed", e);
         }
     }
 
-    /**
-     * 演示模式：没有实验箱时生成一条随机测量数据，用于调通 UI 与报警链路。
-     */
+    /** 演示模式：没有实验箱时生成一条随机测量，用于调通 UI 与报警链路。 */
     public void simulateMeasure() {
         DeviceData d = new DeviceData();
         d.temperature = 36.2 + random.nextInt(30) / 10.0;      // 36.2 ~ 39.1
-        d.sbp = 105 + random.nextInt(70);                       // 105 ~ 174
-        d.dbp = 65 + random.nextInt(40);                        // 65 ~ 104
-        d.pulse = 58 + random.nextInt(45);                      // 58 ~ 102
+        d.sbp = 105 + random.nextInt(70);                      // 105 ~ 174
+        d.dbp = 65 + random.nextInt(40);                       // 65 ~ 104
+        d.pulse = 58 + random.nextInt(45);                     // 58 ~ 102
         d.ts = System.currentTimeMillis();
         if (state == STATE_DISCONNECTED) {
             changeState(STATE_DEMO, "演示数据模式");
@@ -151,21 +254,35 @@ public class BluetoothService {
     }
 
     private void closeQuietly() {
+        BluetoothSocket s = socket;
+        socket = null;
         try {
-            if (socket != null) {
-                socket.close();
+            if (s != null) {
+                s.close();
             }
         } catch (IOException ignored) {
         }
-        socket = null;
     }
 
     private void deliver(final DeviceData data) {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (listener != null) {
-                    listener.onData(data);
+                Listener l = listener;
+                if (l != null) {
+                    l.onData(data);
+                }
+            }
+        });
+    }
+
+    private void postLive(final double temp, final int sbp, final int dbp, final int pulse) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                Listener l = listener;
+                if (l != null) {
+                    l.onLive(temp, sbp, dbp, pulse);
                 }
             }
         });
@@ -176,8 +293,9 @@ public class BluetoothService {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (listener != null) {
-                    listener.onStateChange(newState, message);
+                Listener l = listener;
+                if (l != null) {
+                    l.onStateChange(newState, message);
                 }
             }
         });

@@ -42,6 +42,12 @@
             android:exported="false"
             android:parentActivityName=".MainActivity" />
 
+        <!-- 蓝牙设备扫描与选择 -->
+        <activity
+            android:name=".ui.BluetoothDeviceActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
         <!-- 历史记录与 PDF 报告 -->
         <activity
             android:name=".ui.HistoryActivity"
