@@ -1,5 +1,12 @@
+import org.gradle.api.tasks.compile.JavaCompile
+
 plugins {
     alias(libs.plugins.android.application)
+}
+
+// 源码统一按 UTF-8 编译，避免中文字符串乱码或编译报错
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
 }
 
 android {
