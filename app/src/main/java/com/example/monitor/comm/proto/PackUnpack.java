@@ -66,6 +66,31 @@ public class PackUnpack {
     }
 
     /**
+     * 打包一条下行指令：调用前把 packet[0] 设为模块 ID、packet[1] 设为二级 ID，
+     * 其余位留 0，本方法会补齐数据头与校验和。
+     */
+    public void packData(int[] packet) {
+        if (packet[0] < 0x80 && packet.length == 10) {
+            packWithCheckSum(packet);
+        }
+    }
+
+    private void packWithCheckSum(int[] packet) {
+        int dataHead = 0;
+        int checkSum = packet[0];
+
+        for (int i = 8; i > 1; i--) {
+            dataHead <<= 1;
+            packet[i] = ((packet[i - 1]) | 0x80);
+            checkSum += packet[i];
+            dataHead |= (((packet[i - 1]) & 0x80) >> 7);
+        }
+        packet[1] = (dataHead | 0x80);
+        checkSum += packet[1];
+        packet[9] = ((checkSum | 0x80) & 0x0FF);
+    }
+
+    /**
      * 逐字节喂入数据流，凑满一帧并校验通过时返回 true。
      *
      * @param data 单字节（0~255，需先做 &amp; 0xFF）

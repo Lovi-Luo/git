@@ -51,12 +51,71 @@ public class BluetoothService {
          * 实时过程值，只用于界面刷新。未更新的字段传 0。
          */
         void onLive(double temperature, int sbp, int dbp, int pulse);
+
+        /** 测量过程中的袖带压实测值（mmHg），用于"正在充气/放气"的实时反馈。 */
+        void onCuff(int cuffPres);
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final PackUnpack unpacker = new PackUnpack();
+    private final PackUnpack commandPacker = new PackUnpack();
     private final ProParaBoardData boardData = new ProParaBoardData();
     private final Random random = new Random();
+
+    private byte[] nibpStartCmd;
+    private byte[] nibpStopCmd;
+    private volatile boolean nibpMeasuring;
+
+    public BluetoothService() {
+        initNibpCmd();
+    }
+
+    /**
+     * 生成血压启动 / 停止指令帧（原厂 MainActivity.initNIBPCmd 的打包方式）。
+     * 启动：模块 0x14、二级 0x00；停止：模块 0x14、二级 0x01，其余位由 packData 补数据头与校验和。
+     */
+    private void initNibpCmd() {
+        int[] buf = new int[10];
+        buf[0] = PackUnpack.MODULE_NIBP;
+        buf[1] = 0x80;
+        commandPacker.packData(buf);
+        nibpStartCmd = toBytes(buf);
+
+        buf = new int[10];
+        buf[0] = PackUnpack.MODULE_NIBP;
+        buf[1] = 0x81;
+        commandPacker.packData(buf);
+        nibpStopCmd = toBytes(buf);
+    }
+
+    private static byte[] toBytes(int[] src) {
+        byte[] out = new byte[src.length];
+        for (int i = 0; i < src.length; i++) {
+            out[i] = (byte) src[i];
+        }
+        return out;
+    }
+
+    /** 正在测量血压中。 */
+    public boolean isMeasuring() {
+        return nibpMeasuring;
+    }
+
+    /** 下发启动测量指令，未连接时返回 false。 */
+    public boolean startNibpMeasurement() {
+        if (!isConnected()) {
+            return false;
+        }
+        sendCommand(nibpStartCmd);
+        nibpMeasuring = true;
+        return true;
+    }
+
+    /** 下发停止测量指令（中途放弃）。 */
+    public void stopNibpMeasurement() {
+        sendCommand(nibpStopCmd);
+        nibpMeasuring = false;
+    }
 
     private volatile Listener listener;
     private volatile BluetoothSocket socket;
@@ -193,11 +252,15 @@ public class BluetoothService {
                 }
                 break;
             case PackUnpack.MODULE_NIBP:
-                if (frame[1] == PackUnpack.DAT_NIBP_RSLT1) {
+                if (frame[1] == PackUnpack.DAT_NIBP_CUFPRE) {
+                    // 充气/放气过程中的袖带压实测值，给界面做实时反馈
+                    postCuff(boardData.getNIBPCuffPres());
+                } else if (frame[1] == PackUnpack.DAT_NIBP_RSLT1) {
                     // 收缩压 / 舒张压 / 平均压出来了，先刷界面
                     postLive(0, boardData.getNIBPSysPres(), boardData.getNIBPDiaPres(), 0);
                 } else if (frame[1] == PackUnpack.DAT_NIBP_RSLT2) {
                     // 脉率 + 测量结束，凑成一次完整测量
+                    nibpMeasuring = false;
                     int sys = boardData.getNIBPSysPres();
                     int dia = boardData.getNIBPDiaPres();
                     if (sys > 0 && dia > 0) {
@@ -247,6 +310,7 @@ public class BluetoothService {
 
     public void disconnect() {
         running = false;
+        nibpMeasuring = false;
         closeQuietly();
         if (state != STATE_DISCONNECTED) {
             changeState(STATE_DISCONNECTED, "已断开");
@@ -283,6 +347,18 @@ public class BluetoothService {
                 Listener l = listener;
                 if (l != null) {
                     l.onLive(temp, sbp, dbp, pulse);
+                }
+            }
+        });
+    }
+
+    private void postCuff(final int cuff) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                Listener l = listener;
+                if (l != null) {
+                    l.onCuff(cuff);
                 }
             }
         });

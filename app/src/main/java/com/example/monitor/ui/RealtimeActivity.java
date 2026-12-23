@@ -59,6 +59,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     private TextView tvPp;
     private TextView tvDevice;
     private TextView tvNote;
+    private TextView tvCuff;
     private TrendChartView chart;
 
     @Override
@@ -85,6 +86,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         tvPp = findViewById(R.id.tvPp);
         tvDevice = findViewById(R.id.tvDevice);
         tvNote = findViewById(R.id.tvNote);
+        tvCuff = findViewById(R.id.tvCuff);
         chart = findViewById(R.id.chart);
 
         Patient p = repo.findPatient(patientId);
@@ -100,13 +102,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         btnRetest.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (bluetooth.isConnected()) {
-                    // 协议里没有公开的“启动测量”指令，先让用户在实验箱上按键
-                    Toast.makeText(RealtimeActivity.this,
-                            "已连接设备，请在实验箱上按启动测量", Toast.LENGTH_SHORT).show();
-                } else {
-                    bluetooth.simulateMeasure();
-                }
+                onMeasureClicked();
             }
         });
         findViewById(R.id.btnBluetooth).setOnClickListener(new View.OnClickListener() {
@@ -224,6 +220,28 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
 
     // ==================== 蓝牙连接 ====================
 
+    /** 测血压：已连接则下发启动/停止指令，未连接则生成一条模拟数据。 */
+    private void onMeasureClicked() {
+        if (!bluetooth.isConnected()) {
+            bluetooth.simulateMeasure();
+            Toast.makeText(this, "未连接设备，已生成一条模拟数据", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (bluetooth.isMeasuring()) {
+            bluetooth.stopNibpMeasurement();
+            tvCuff.setText("已发送停止测量指令");
+        } else {
+            boolean ok = bluetooth.startNibpMeasurement();
+            if (ok) {
+                tvBp.setText("--/--");
+                tvPulse.setText("--");
+                tvCuff.setText("已启动测量，正在充气…");
+            } else {
+                Toast.makeText(this, "指令发送失败，请重新连接设备", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
     private void openDevicePicker() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
                 != PackageManager.PERMISSION_GRANTED
@@ -271,7 +289,14 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     @Override
     public void onData(DeviceData data) {
         MeasurementService.record(this, patientId, bedNo, data, "");
+        tvCuff.setText("测量完成，已保存记录");
         refresh();
+    }
+
+    /** 袖带压实测值：测量过程中持续刷新，能直观看到充气/放气。 */
+    @Override
+    public void onCuff(int cuffPres) {
+        tvCuff.setText("袖带压 " + cuffPres + " mmHg（测量中…）");
     }
 
     /** 实时过程值：体温帧、血压结果 1 帧，只刷新显示、不落库。 */

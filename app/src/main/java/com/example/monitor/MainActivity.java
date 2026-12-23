@@ -178,6 +178,11 @@ public class MainActivity extends AppCompatActivity implements BluetoothService.
     }
 
     @Override
+    public void onCuff(int cuffPres) {
+        // 多床页不展示袖带压
+    }
+
+    @Override
     public void onStateChange(int state, String message) {
         // 多床页只需要在异常时提示
         if (state == BluetoothService.STATE_ERROR) {
