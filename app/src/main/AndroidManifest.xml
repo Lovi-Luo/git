@@ -26,9 +26,9 @@
         android:theme="@style/Theme.Monitor"
         tools:targetApi="31">
 
-        <!-- 入口：多床总览 -->
+        <!-- 入口：单床实时监护（一台设备只监护一个人，不再有多床总览） -->
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.RealtimeActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -36,29 +36,23 @@
             </intent-filter>
         </activity>
 
-        <!-- 单床实时观察 -->
-        <activity
-            android:name=".ui.RealtimeActivity"
-            android:exported="false"
-            android:parentActivityName=".MainActivity" />
-
         <!-- 蓝牙设备扫描与选择 -->
         <activity
             android:name=".ui.BluetoothDeviceActivity"
             android:exported="false"
-            android:parentActivityName=".MainActivity" />
+            android:parentActivityName=".ui.RealtimeActivity" />
 
         <!-- 历史记录与 PDF 报告 -->
         <activity
             android:name=".ui.HistoryActivity"
             android:exported="false"
-            android:parentActivityName=".MainActivity" />
+            android:parentActivityName=".ui.RealtimeActivity" />
 
         <!-- 阈值与规则配置 -->
         <activity
             android:name=".ui.SettingsActivity"
             android:exported="false"
-            android:parentActivityName=".MainActivity" />
+            android:parentActivityName=".ui.RealtimeActivity" />
     </application>
 
 </manifest>
