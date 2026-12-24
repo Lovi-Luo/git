@@ -3,6 +3,9 @@ package com.example.monitor.ui;
 import android.content.DialogInterface;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -42,6 +45,10 @@ public class HistoryActivity extends AppCompatActivity {
     private TextView tvEmpty;
     private ListView lvHistory;
 
+    /** 多选操作条 */
+    private LinearLayout llSelectBar;
+    private TextView tvSelectCount;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -57,6 +64,8 @@ public class HistoryActivity extends AppCompatActivity {
         tvStats = findViewById(R.id.tvStats);
         tvEmpty = findViewById(R.id.tvEmpty);
         lvHistory = findViewById(R.id.lvHistory);
+        llSelectBar = findViewById(R.id.llSelectBar);
+        tvSelectCount = findViewById(R.id.tvSelectCount);
 
         Patient p = repo.findPatient(patientId);
         setTitle((p == null ? bedNo : bedNo + " 床 · " + p.name) + " 历史");
@@ -70,8 +79,159 @@ public class HistoryActivity extends AppCompatActivity {
                 exportPdf();
             }
         });
+        findViewById(R.id.btnClearAll).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmClearAll();
+            }
+        });
+        findViewById(R.id.btnSelectAll).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                adapter.selectAll();
+                updateSelectBar();
+            }
+        });
+        findViewById(R.id.btnCancelSelect).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exitSelection();
+            }
+        });
+        findViewById(R.id.btnDeleteSelected).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmDeleteSelected();
+            }
+        });
+
+        // 长按进入多选，之后单击勾选/取消（微信选聊天记录的手感）
+        lvHistory.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                if (!adapter.isSelectionMode()) {
+                    adapter.setSelectionMode(true);
+                }
+                adapter.toggle(adapter.getItem(position).id);
+                updateSelectBar();
+                return true;
+            }
+        });
+        lvHistory.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                Measurement m = adapter.getItem(position);
+                if (adapter.isSelectionMode()) {
+                    adapter.toggle(m.id);
+                    updateSelectBar();
+                } else {
+                    showDetail(m);
+                }
+            }
+        });
 
         load();
+    }
+
+    // ==================== 多选与删除 ====================
+
+    private void updateSelectBar() {
+        int count = adapter.selectedCount();
+        boolean selecting = adapter.isSelectionMode();
+        llSelectBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        tvSelectCount.setText("已选择 " + count + " 项");
+        setTitle(selecting ? "已选择 " + count + " 项" : buildTitle());
+        Button del = findViewById(R.id.btnDeleteSelected);
+        del.setEnabled(count > 0);
+        del.setAlpha(count > 0 ? 1f : 0.4f);
+    }
+
+    private String buildTitle() {
+        Patient p = repo.findPatient(patientId);
+        return (p == null ? bedNo : bedNo + " 床 · " + p.name) + " 历史";
+    }
+
+    private void exitSelection() {
+        adapter.setSelectionMode(false);
+        updateSelectBar();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (adapter != null && adapter.isSelectionMode()) {
+            exitSelection();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void confirmDeleteSelected() {
+        final int count = adapter.selectedCount();
+        if (count == 0) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("删除记录")
+                .setMessage("确定删除选中的 " + count + " 条记录？删除后无法恢复。")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        for (Long id : adapter.getSelected()) {
+                            repo.deleteMeasurement(id);
+                        }
+                        repo.insertOpLog("删除测量记录", "批量删除 " + count + " 条");
+                        exitSelection();
+                        load();
+                        Toast.makeText(HistoryActivity.this, "已删除 " + count + " 条记录",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmClearAll() {
+        final List<Measurement> list = repo.listMeasurements(patientId, 0, 0);
+        if (list.isEmpty()) {
+            Toast.makeText(this, "暂无记录可清除", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("清除全部记录")
+                .setMessage("将删除该病人的全部 " + list.size() + " 条测量记录，且无法恢复。是否继续？")
+                .setPositiveButton("全部清除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        for (Measurement m : list) {
+                            repo.deleteMeasurement(m.id);
+                        }
+                        repo.insertOpLog("清除全部记录", "删除 " + list.size() + " 条");
+                        exitSelection();
+                        load();
+                        Toast.makeText(HistoryActivity.this,
+                                "已清除 " + list.size() + " 条记录", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 非多选状态下单击记录：查看完整详情。 */
+    private void showDetail(Measurement m) {
+        String note = (m.note == null || m.note.isEmpty()) ? "无" : m.note;
+        String msg = "时间：" + com.example.monitor.util.Fmt.full(m.ts)
+                + "\n体温：" + (m.hasTemperature() ? String.format(Locale.CHINA, "%.1f℃", m.temperature) : "--")
+                + "（" + (m.tempLevel.isEmpty() ? "--" : m.tempLevel) + "）"
+                + "\n血压：" + (m.hasBloodPressure() ? m.sbp + "/" + m.dbp + " mmHg" : "--")
+                + "（" + (m.bpLevel.isEmpty() ? "--" : m.bpLevel) + "）"
+                + "\n脉搏：" + (m.pulse > 0 ? m.pulse + " 次/分" : "--")
+                + "\n脉压：" + m.pulsePressure + " · MAP " + String.format(Locale.CHINA, "%.0f", m.map)
+                + "\n备注：" + note;
+        new AlertDialog.Builder(this)
+                .setTitle("测量详情")
+                .setMessage(msg)
+                .setPositiveButton("关闭", null)
+                .show();
     }
 
     private void load() {

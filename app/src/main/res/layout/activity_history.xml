@@ -15,14 +15,81 @@
         android:lineSpacingExtra="3dp"
         android:text="统计：--" />
 
-    <Button
-        android:id="@+id/btnPdf"
+    <!-- 多选操作条：长按记录后出现，像微信选择聊天记录 -->
+    <LinearLayout
+        android:id="@+id/llSelectBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="8dp"
+        android:background="#EDE7F6"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvSelectCount"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="已选择 0 项"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnSelectAll"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:text="全选"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnCancelSelect"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:text="取消"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnDeleteSelected"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:text="删除"
+            android:textColor="#D32F2F"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="16dp"
         android:layout_marginTop="8dp"
         android:layout_marginEnd="16dp"
-        android:text="生成 PDF 报告" />
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnPdf"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="生成 PDF 报告" />
+
+        <Button
+            android:id="@+id/btnClearAll"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:minWidth="0dp"
+            android:text="清除全部"
+            android:textColor="#D32F2F"
+            android:textSize="13sp" />
+    </LinearLayout>
 
     <View
         android:layout_width="match_parent"
