@@ -2,4 +2,13 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- 监护仪面板配色，对齐原厂 NIBPMonitor 色板 -->
+    <color name="panel_black">#FF000000</color>
+    <color name="wave_green">#FF00FF00</color>
+    <color name="wave_purple">#FFFF00FF</color>
+    <color name="wave_yellow">#FFFFFF00</color>
+    <color name="wave_blue">#FF36C7D1</color>
+    <color name="wave_white">#FFF7F8F8</color>
+    <color name="wave_red">#FFDC143C</color>
 </resources>

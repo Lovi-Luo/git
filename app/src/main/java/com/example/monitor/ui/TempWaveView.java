@@ -3,10 +3,8 @@ package com.example.monitor.ui;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Shader;
 import android.util.AttributeSet;
 import android.view.View;
 
@@ -14,19 +12,22 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 体温实时波形：右端为「现在」，向左滚动显示最近 {@link #WINDOW_MS} 的数据。
+ * 体温实时波形，外观对齐原厂 NIBPMonitor 的监护仪面板：
+ * 纯黑底、白色亮线、左上角小标签、右上角大号数值、左侧标尺短刻度。
  *
- * <p>与 {@link TrendChartView} 的区别：那张图一条测量一个点（稀疏、台阶感强）；
- * 这张图吃掉实验箱每一帧体温，连续推进，像监护仪上的波形。
- *
- * <p>配色按配置阈值分段：低于低限蓝、正常绿、偏高橙、危重红。
+ * <p>窗口 2 分钟，右端为「现在」持续左移；每来一帧体温推进一个采样点。
  */
 public class TempWaveView extends View {
 
-    /** 显示窗口：2 分钟 */
     private static final long WINDOW_MS = 120_000L;
-    /** 刷新间隔，约 20fps */
     private static final long FRAME_MS = 50L;
+
+    private static final int COLOR_BG = 0xFF000000;
+    private static final int COLOR_GRID = 0xFF1C2A1C;
+    private static final int COLOR_RULER = 0xFF3A5C3A;
+    private static final int COLOR_LINE = 0xFFF7F8F8;
+    private static final int COLOR_LABEL = 0xFFF7F8F8;
+    private static final int COLOR_DIM = 0xFF4A5A4A;
 
     private static class Sample {
         final long ts;
@@ -40,16 +41,16 @@ public class TempWaveView extends View {
 
     private final List<Sample> samples = new ArrayList<>();
 
+    private final Paint bgPaint = new Paint();
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint axisPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rulerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint valuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final Path linePath = new Path();
-    private final Path fillPath = new Path();
 
     private float tempLow = 36.0f;
     private float tempHigh = 37.3f;
@@ -66,35 +67,36 @@ public class TempWaveView extends View {
         super(context, attrs);
         dp = getResources().getDisplayMetrics().density;
 
-        gridPaint.setColor(Color.parseColor("#E6E9EE"));
-        gridPaint.setStrokeWidth(dp * 0.7f);
+        bgPaint.setColor(COLOR_BG);
 
-        axisPaint.setColor(Color.parseColor("#8A9099"));
-        axisPaint.setTextSize(dp * 9);
-        axisPaint.setAntiAlias(true);
+        gridPaint.setColor(COLOR_GRID);
+        gridPaint.setStrokeWidth(dp * 0.8f);
+
+        rulerPaint.setColor(COLOR_RULER);
+        rulerPaint.setStrokeWidth(dp);
 
         linePaint.setStyle(Paint.Style.STROKE);
-        linePaint.setStrokeWidth(dp * 2.2f);
+        linePaint.setStrokeWidth(dp * 1.8f);
         linePaint.setStrokeCap(Paint.Cap.ROUND);
         linePaint.setStrokeJoin(Paint.Join.ROUND);
-        linePaint.setColor(Color.parseColor("#2E7D32"));
+        linePaint.setColor(COLOR_LINE);
 
-        fillPaint.setStyle(Paint.Style.FILL);
+        labelPaint.setColor(COLOR_LABEL);
+        labelPaint.setTextSize(dp * 12);
 
-        dotPaint.setStyle(Paint.Style.FILL);
-        dotPaint.setColor(Color.parseColor("#2E7D32"));
-
-        valuePaint.setTextSize(dp * 18);
+        valuePaint.setColor(COLOR_LINE);
+        valuePaint.setTextSize(dp * 26);
         valuePaint.setFakeBoldText(true);
-        valuePaint.setColor(Color.parseColor("#2E7D32"));
         valuePaint.setTextAlign(Paint.Align.RIGHT);
 
-        hintPaint.setColor(Color.parseColor("#9AA0A6"));
-        hintPaint.setTextSize(dp * 12);
-        hintPaint.setTextAlign(Paint.Align.CENTER);
+        dimPaint.setColor(COLOR_DIM);
+        dimPaint.setTextSize(dp * 9);
+
+        dotPaint.setStyle(Paint.Style.FILL);
+        dotPaint.setColor(COLOR_LINE);
     }
 
-    /** 阈值来自配置中心：低限 / 高限 / 危重线。 */
+    /** 阈值来自配置中心，仅用于右端当前值的光点配色。 */
     public void setThresholds(float low, float high, float critical) {
         this.tempLow = low;
         this.tempHigh = high;
@@ -102,7 +104,6 @@ public class TempWaveView extends View {
         invalidate();
     }
 
-    /** 追加一帧体温，同时丢弃窗口外的旧点。 */
     public void addSample(float temp, long ts) {
         if (temp <= 0) {
             return;
@@ -116,7 +117,6 @@ public class TempWaveView extends View {
         addSample(temp, System.currentTimeMillis());
     }
 
-    /** 换病人 / 重新连接时清空波形。 */
     public void clear() {
         samples.clear();
         invalidate();
@@ -133,7 +133,7 @@ public class TempWaveView extends View {
         }
     }
 
-    // ==================== 生命周期：只在可见时跑帧循环 ====================
+    // ==================== 帧循环 ====================
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -141,8 +141,7 @@ public class TempWaveView extends View {
             if (!running) {
                 return;
             }
-            long now = System.currentTimeMillis();
-            trim(now);
+            trim(System.currentTimeMillis());
             invalidate();
             postDelayed(this, FRAME_MS);
         }
@@ -167,17 +166,17 @@ public class TempWaveView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        canvas.drawRect(0, 0, getWidth(), getHeight(), bgPaint);
 
         long now = System.currentTimeMillis();
         float left = dp * 34;
-        float right = getWidth() - dp * 10;
-        float top = dp * 12;
-        float bottom = getHeight() - dp * 18;
+        float right = getWidth() - dp * 12;
+        float top = dp * 40;
+        float bottom = getHeight() - dp * 14;
         if (right <= left || bottom <= top) {
             return;
         }
 
-        // 纵轴范围：默认 34~41，样本越界时自动扩展
         float yMin = 34f;
         float yMax = 41f;
         for (Sample s : samples) {
@@ -189,52 +188,70 @@ public class TempWaveView extends View {
             }
         }
 
+        canvas.drawText("TEMP   ℃", dp * 12, dp * 22, labelPaint);
         drawGrid(canvas, left, top, right, bottom, yMin, yMax);
+        drawRuler(canvas, left, top, bottom, yMin, yMax);
 
         if (samples.size() < 2) {
-            hintPaint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText("等待体温数据…", (left + right) / 2, (top + bottom) / 2, hintPaint);
+            dimPaint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("等待体温数据…", (left + right) / 2, (top + bottom) / 2 + dp * 4,
+                    dimPaint);
             return;
         }
 
         buildPath(left, right, top, bottom, yMin, yMax, now);
-        drawCurve(canvas);
-        drawLatest(canvas, right, top, bottom, yMin, yMax);
+        canvas.drawPath(linePath, linePaint);
+
+        float temp = samples.get(samples.size() - 1).temp;
+        canvas.drawText(String.format("%.1f", temp), right, dp * 26, valuePaint);
+
+        float y = yOf(temp, top, bottom, yMin, yMax);
+        dotPaint.setColor(levelColor(temp));
+        canvas.drawCircle(right, y, dp * 3f, dotPaint);
+        dotPaint.setAlpha(70);
+        canvas.drawCircle(right, y, dp * 6f, dotPaint);
+        dotPaint.setAlpha(255);
     }
 
+    /** 暗色网格 + 左端显示刻度值。 */
     private void drawGrid(Canvas canvas, float left, float top, float right, float bottom,
                           float yMin, float yMax) {
-        // 横向刻度：每 1℃
+        dimPaint.setTextAlign(Paint.Align.RIGHT);
         for (float t = yMin; t <= yMax + 0.01f; t += 1f) {
             float y = yOf(t, top, bottom, yMin, yMax);
             canvas.drawLine(left, y, right, y, gridPaint);
-            axisPaint.setTextAlign(Paint.Align.RIGHT);
-            canvas.drawText(String.valueOf((int) t), left - dp * 6, y + dp * 3.5f, axisPaint);
+            canvas.drawText(String.valueOf((int) t), left - dp * 6, y + dp * 3, dimPaint);
         }
-        // 纵向刻度：每 30 秒
-        axisPaint.setTextAlign(Paint.Align.CENTER);
+
         for (int s = 0; s <= WINDOW_MS / 1000; s += 30) {
             float x = right - (float) s / (WINDOW_MS / 1000f) * (right - left);
             canvas.drawLine(x, top, x, bottom, gridPaint);
-            String label = s == 0 ? "现在" : "-" + s + "s";
-            canvas.drawText(label, x, getHeight() - dp * 5, axisPaint);
+        }
+        dimPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText("-2min", left, bottom + dp * 11, dimPaint);
+        dimPaint.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText("现在", right, bottom + dp * 11, dimPaint);
+    }
+
+    /** 左侧标尺：原厂 paintRuler 的 T 形短刻度。 */
+    private void drawRuler(Canvas canvas, float left, float top, float bottom,
+                           float yMin, float yMax) {
+        canvas.drawLine(left, top, left, bottom, rulerPaint);
+        for (float t = yMin; t <= yMax + 0.01f; t += 1f) {
+            float y = yOf(t, top, bottom, yMin, yMax);
+            canvas.drawLine(left - dp * 5, y, left, y, rulerPaint);
         }
     }
 
-    /** 用二次贝塞尔把相邻点平滑连接，避免一格一格的折线感。 */
     private void buildPath(float left, float right, float top, float bottom,
                            float yMin, float yMax, long now) {
         linePath.reset();
-
-        float firstX = left;
-        float lastX = left;
         boolean started = false;
-
         int size = samples.size();
         for (int i = 0; i < size; i++) {
             Sample s = samples.get(i);
             float x = right - (now - s.ts) / (float) WINDOW_MS * (right - left);
-            if (x < left - dp) {
+            if (x < left) {
                 continue;
             }
             if (x > right) {
@@ -244,7 +261,6 @@ public class TempWaveView extends View {
 
             if (!started) {
                 linePath.moveTo(x, y);
-                firstX = x;
                 started = true;
             } else if (i < size - 1) {
                 Sample next = samples.get(i + 1);
@@ -254,49 +270,7 @@ public class TempWaveView extends View {
             } else {
                 linePath.lineTo(x, y);
             }
-            lastX = x;
         }
-
-        // 面积填充：沿曲线再回落到基线闭合
-        fillPath.reset();
-        fillPath.addPath(linePath);
-        fillPath.lineTo(lastX, bottom);
-        fillPath.lineTo(firstX, bottom);
-        fillPath.close();
-
-        int color = colorOf(latestTemp());
-        linePaint.setColor(color);
-        dotPaint.setColor(color);
-        valuePaint.setColor(color);
-        fillPaint.setShader(new LinearGradient(0, top, 0, bottom,
-                withAlpha(color, 60), withAlpha(color, 0), Shader.TileMode.CLAMP));
-    }
-
-    private void drawCurve(Canvas canvas) {
-        canvas.drawPath(fillPath, fillPaint);
-        canvas.drawPath(linePath, linePaint);
-    }
-
-    private void drawLatest(Canvas canvas, float right, float top, float bottom,
-                            float yMin, float yMax) {
-        float temp = latestTemp();
-        if (temp <= 0) {
-            return;
-        }
-        // 数值放右上角，压在网格之上
-        canvas.drawText(String.format("%.1f℃", temp), right, top + dp * 4, valuePaint);
-
-        // 右端当前值圆点 + 光晕
-        float y = yOf(temp, top, bottom, yMin, yMax);
-        canvas.drawCircle(right, y, dp * 3.2f, dotPaint);
-        dotPaint.setAlpha(70);
-        canvas.drawCircle(right, y, dp * 6.5f, dotPaint);
-        dotPaint.setAlpha(255);
-    }
-
-    private float latestTemp() {
-        int size = samples.size();
-        return size == 0 ? 0 : samples.get(size - 1).temp;
     }
 
     private float yOf(float temp, float top, float bottom, float yMin, float yMax) {
@@ -310,23 +284,17 @@ public class TempWaveView extends View {
         return top + ratio * (bottom - top);
     }
 
-    private int colorOf(float temp) {
-        if (temp <= 0) {
-            return Color.parseColor("#2E7D32");
-        }
+    /** 当前值光点配色：正常白、偏低蓝、偏高黄、危重红（原厂色板）。 */
+    private int levelColor(float temp) {
         if (temp < tempLow) {
-            return Color.parseColor("#1E88E5");
+            return Color.parseColor("#36C7D1");
         }
         if (temp >= tempCritical) {
-            return Color.parseColor("#E53935");
+            return Color.parseColor("#DC143C");
         }
         if (temp > tempHigh) {
-            return Color.parseColor("#FB8C00");
+            return Color.parseColor("#FFFF00");
         }
-        return Color.parseColor("#2E7D32");
-    }
-
-    private static int withAlpha(int color, int alpha) {
-        return (color & 0x00FFFFFF) | (alpha << 24);
+        return COLOR_LINE;
     }
 }

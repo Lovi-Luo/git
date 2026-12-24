@@ -25,6 +25,7 @@ import com.example.monitor.comm.DeviceData;
 import com.example.monitor.core.ConfigManager;
 import com.example.monitor.core.JudgmentEngine;
 import com.example.monitor.core.MeasurementService;
+import com.example.monitor.core.VitalCalculator;
 import com.example.monitor.data.MonitorRepository;
 import com.example.monitor.model.Measurement;
 import com.example.monitor.model.Patient;
@@ -61,8 +62,8 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     private TextView tvDevice;
     private TextView tvNote;
     private TextView tvCuff;
-    private TrendChartView chart;
     private TempWaveView tempWave;
+    private CuffWaveView cuffWave;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,8 +93,8 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         tvDevice = findViewById(R.id.tvDevice);
         tvNote = findViewById(R.id.tvNote);
         tvCuff = findViewById(R.id.tvCuff);
-        chart = findViewById(R.id.chart);
         tempWave = findViewById(R.id.tempWave);
+        cuffWave = findViewById(R.id.cuffWave);
         tempWave.setThresholds((float) cfg.getTempLow(), (float) cfg.getTempHigh(),
                 (float) cfg.getTempCritical());
         seedTempWave();
@@ -193,10 +194,6 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         } else {
             tvNote.setVisibility(View.GONE);
         }
-
-        long from = System.currentTimeMillis() - cfg.getTrendMinutes() * 60_000L;
-        List<Measurement> trend = repo.listMeasurements(patientId, from, 0);
-        chart.setData(trend);
     }
 
     /** 单机模式：保证库里只有一条病人档案，没有就建一条默认的。 */
@@ -313,6 +310,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         }
         if (bluetooth.isMeasuring()) {
             bluetooth.stopNibpMeasurement();
+            cuffWave.stop();
             tvCuff.setText("已发送停止测量指令");
         } else {
             boolean ok = bluetooth.startNibpMeasurement();
@@ -320,6 +318,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
                 tvBp.setText("--/--");
                 tvPulse.setText("--");
                 tvCuff.setText("已启动测量，正在充气…");
+                cuffWave.begin();
             } else {
                 Toast.makeText(this, "指令发送失败，请重新连接设备", Toast.LENGTH_SHORT).show();
             }
@@ -376,6 +375,8 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         if (data.temperature > 0) {
             tempWave.addSample((float) data.temperature, data.ts);
         }
+        cuffWave.finish(data.sbp, data.dbp,
+                (int) VitalCalculator.meanArterialPressure(data.sbp, data.dbp), data.pulse);
         tvCuff.setText("测量完成，已保存记录");
         refresh();
     }
@@ -384,6 +385,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     @Override
     public void onCuff(int cuffPres) {
         tvCuff.setText("袖带压 " + cuffPres + " mmHg（测量中…）");
+        cuffWave.addSample(cuffPres);
     }
 
     /** 实时过程值：体温帧、血压结果 1 帧，只刷新显示、不落库。 */
