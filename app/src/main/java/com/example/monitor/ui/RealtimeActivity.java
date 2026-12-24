@@ -61,6 +61,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     private TextView tvNote;
     private TextView tvCuff;
     private TrendChartView chart;
+    private TempWaveView tempWave;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -88,6 +89,10 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         tvNote = findViewById(R.id.tvNote);
         tvCuff = findViewById(R.id.tvCuff);
         chart = findViewById(R.id.chart);
+        tempWave = findViewById(R.id.tempWave);
+        tempWave.setThresholds((float) cfg.getTempLow(), (float) cfg.getTempHigh(),
+                (float) cfg.getTempCritical());
+        seedTempWave();
 
         Patient p = repo.findPatient(patientId);
         String name = p == null ? "" : p.name;
@@ -176,6 +181,17 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
         long from = System.currentTimeMillis() - cfg.getTrendMinutes() * 60_000L;
         List<Measurement> trend = repo.listMeasurements(patientId, from, 0);
         chart.setData(trend);
+    }
+
+    /** 进入页面时用最近 2 分钟已存记录补一段历史，避免波形从空白开始。 */
+    private void seedTempWave() {
+        long from = System.currentTimeMillis() - 2 * 60_000L;
+        List<Measurement> recent = repo.listMeasurements(patientId, from, 0);
+        for (Measurement m : recent) {
+            if (m.hasTemperature()) {
+                tempWave.addSample((float) m.temperature, m.ts);
+            }
+        }
     }
 
     private int severityColor(int severity) {
@@ -289,6 +305,9 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     @Override
     public void onData(DeviceData data) {
         MeasurementService.record(this, patientId, bedNo, data, "");
+        if (data.temperature > 0) {
+            tempWave.addSample((float) data.temperature, data.ts);
+        }
         tvCuff.setText("测量完成，已保存记录");
         refresh();
     }
@@ -304,6 +323,7 @@ public class RealtimeActivity extends AppCompatActivity implements BluetoothServ
     public void onLive(double temperature, int sbp, int dbp, int pulse) {
         if (temperature > 0) {
             tvTemp.setText(String.format("%.1f", temperature));
+            tempWave.addSample((float) temperature);
         }
         if (sbp > 0 && dbp > 0) {
             tvBp.setText(sbp + "/" + dbp);
